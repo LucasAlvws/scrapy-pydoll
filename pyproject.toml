@@ -1,0 +1,17 @@
+[tool.poetry]
+name = "scrapy-pydoll"
+version = "0.1.0"
+description = "A scrapy plugin that uses pydoll."
+authors = ["Lucas Alves <sociallucasalves@gmail.com>"]
+readme = "README.md"
+
+[tool.poetry.dependencies]
+python = "^3.12"
+poetry = "^2.2.1"
+scrapy = "^2.13.4"
+pydoll-python = "^2.12.4"
+
+
+[build-system]
+requires = ["poetry-core"]
+build-backend = "poetry.core.masonry.api"
