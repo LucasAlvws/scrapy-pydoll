@@ -1,6 +1,8 @@
 import scrapy
 from typing import Any, Dict, Iterable, Optional
 
+from scrapy_pydoll.page_load import PageLoadConfig
+
 
 class PydollRequest(scrapy.Request):
     """
@@ -13,17 +15,33 @@ class PydollRequest(scrapy.Request):
         url: The URL to request
         page_methods: List of PageMethod objects to execute on the page
         context: Browser context name (default: "default")
-        context_kwargs: Kwargs for creating a new context
         include_page: If True, keep the page open and include in response.meta
+        keep_page: If True, keep the page open for reuse
+        download_timeout: Navigation timeout in seconds
+        page_load_config: Configuration for page load strategy
         **kwargs: Additional arguments passed to scrapy.Request
     
     Example:
+        from scrapy_pydoll.page_load import SleepConfig, NetworkIdleConfig, WaitForSelectorConfig
+        
+        # Using sleep strategy
         yield PydollRequest(
             "https://example.com",
-            page_methods=[
-                PageMethod("wait_for_selector", ".content"),
-                PageMethod("click", "#button"),
-            ],
+            page_load_config=SleepConfig(duration=3),
+            callback=self.parse
+        )
+        
+        # Using network idle strategy
+        yield PydollRequest(
+            "https://example.com",
+            page_load_config=NetworkIdleConfig(timeout=10, idle_time=1.5),
+            callback=self.parse
+        )
+        
+        # Using wait for selector strategy
+        yield PydollRequest(
+            "https://example.com",
+            page_load_config=WaitForSelectorConfig(selector=".content", timeout=30),
             callback=self.parse
         )
     """
@@ -33,12 +51,15 @@ class PydollRequest(scrapy.Request):
         url: str,
         page_methods: Optional[Iterable[Any]] = None,
         context: str = "default",
-        context_kwargs: Optional[Dict[str, Any]] = None,
         include_page: bool = False,
-        download_timeout: Optional[int] = 15000,
+        download_timeout: Optional[int] = 15,
         keep_page: bool = False,
+        page_load_config: Optional[PageLoadConfig] = None,
         **kwargs
     ):
+        if page_methods is None:
+            page_methods = []
+            
         meta = kwargs.pop("meta", {})
         
         # Enable pydoll
@@ -47,22 +68,18 @@ class PydollRequest(scrapy.Request):
         # Set context
         meta["pydoll_context"] = context
         
-        # Set context kwargs if provided
-        if context_kwargs:
-            meta["pydoll_context_kwargs"] = context_kwargs
-        
         # Set page methods
-        if page_methods:
-            meta["pydoll_page_methods"] = list(page_methods)
+        meta["pydoll_page_methods"] = list(page_methods)
         
         # Keep page open if requested
-        if include_page:
-            meta["pydoll_include_page"] = True
+        meta["pydoll_include_page"] = include_page
         
-        if download_timeout:
-            meta["download_timeout"] = download_timeout
+        meta["download_timeout"] = download_timeout
         
-        if keep_page:
-            meta["pydoll_keep_page"] = True
+        meta["pydoll_keep_page"] = keep_page
+        
+        # Set page load config
+        if page_load_config:
+            meta["pydoll_page_load_config"] = page_load_config
         
         super().__init__(url, meta=meta, **kwargs)

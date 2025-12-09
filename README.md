@@ -1,6 +1,11 @@
 # scrapy-pydoll
-A scrapy plugin that uses pydoll.
+A scrapy plugin that uses pydoll for browser automation in Scrapy spiders.
 
+## Features
+- 🚀 Seamless integration with Scrapy
+- 🎯 Multiple page load strategies (NetworkIdle, WaitForSelector, Sleep)
+- 🔄 Page reuse for efficient scraping
+- 🎬 PageMethod support for browser actions
 
 # Issue description: [Issue Pydoll](https://github.com/autoscrape-labs/pydoll/issues/248)
 
@@ -38,7 +43,7 @@ yield PydollRequest(url, actions=[...], timeout=15000)
 
 **Requirements (MVP)**  
 - [x] Deterministic rendered `HtmlResponse` compatible with `.css()` / `.xpath()`  
-- [ ] Wait strategies: `networkidle`, `selector`, `sleep(ms)`  
+- [x] Wait strategies: `networkidle`, `selector`, `sleep(ms)`  
 - [x] Small action set: `click`, `type`, `scroll`  
 - [ ] Per-request headers/cookies merged with Pydoll context  
 - [ ] Session reuse by `cookiejar`; graceful shutdown on `spider_closed`  
@@ -78,3 +83,99 @@ class ExampleSpider(scrapy.Spider):
             "title": response.css("h1::text").get(),
             "price": response.css(".price::text").get(),
         }
+```
+
+## Page Load Strategies
+
+The plugin supports multiple page load strategies to handle different scenarios:
+
+### 1. Sleep Strategy
+Waits for a fixed duration after page load:
+```python
+from scrapy_pydoll import PydollRequest, SleepConfig
+
+yield PydollRequest(
+    "https://example.com",
+    page_load_config=SleepConfig(duration=3),  # Sleep for 3 seconds
+    callback=self.parse,
+)
+```
+
+### 2. Network Idle Strategy
+Waits until network is idle (no pending requests):
+```python
+from scrapy_pydoll import PydollRequest, NetworkIdleConfig
+
+yield PydollRequest(
+    "https://example.com",
+    page_load_config=NetworkIdleConfig(
+        timeout=10,  # Max 10 seconds to wait
+        idle_time=1.5  # Network must be idle for 1.5 seconds
+    ),
+    callback=self.parse,
+)
+```
+
+### 3. Wait For Selector Strategy
+Waits until a specific element appears on the page:
+```python
+from scrapy_pydoll import PydollRequest, WaitForSelectorConfig
+
+yield PydollRequest(
+    "https://example.com",
+    page_load_config=WaitForSelectorConfig(
+        selector=".content",  # CSS selector to wait for
+        timeout=30  # Max 30 seconds to wait
+    ),
+    callback=self.parse,
+)
+```
+
+### 4. No Wait (Default)
+Proceeds immediately after navigation:
+```python
+from scrapy_pydoll import PydollRequest
+
+yield PydollRequest(
+    "https://example.com",
+    callback=self.parse,
+    # No page_load_config = no wait
+)
+```
+
+## Complete Example
+
+```python
+import scrapy
+from scrapy_pydoll import (
+    PydollRequest,
+    NetworkIdleConfig,
+    WaitForSelectorConfig,
+    SleepConfig,
+)
+
+class MySpider(scrapy.Spider):
+    name = "my_spider"
+    
+    def start_requests(self):
+        # For pages with dynamic content
+        yield PydollRequest(
+            "https://example.com/products",
+            keep_page=True,  # Keep page open for reuse
+            page_load_config=WaitForSelectorConfig(
+                selector=".product_pod",
+                timeout=30
+            ),
+            callback=self.parse,
+        )
+    
+    def parse(self, response):
+        # Extract data after page is fully loaded
+        for product in response.css('.product_pod'):
+            yield {
+                'title': product.css('h3 a::attr(title)').get(),
+                'price': product.css('.price_color::text').get(),
+            }
+```
+
+See `examples/page_load_strategies_example.py` for more detailed examples.
