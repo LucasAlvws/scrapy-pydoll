@@ -9,6 +9,7 @@ from typing import Callable, Dict, Optional, Type, TypeVar
 from pydoll.browser.chromium import Chrome
 from pydoll.browser.options import ChromiumOptions
 from pydoll.browser.tab import Tab
+from pydoll.protocol.fetch.events import FetchEvent
 from pydoll.protocol.network.events import NetworkEvent
 from scrapy import Spider, signals
 from scrapy.core.downloader.handlers.http11 import HTTP11DownloadHandler
@@ -31,17 +32,16 @@ from scrapy_pydoll.page_load import (
 from scrapy_pydoll.response import PydollResponse
 from scrapy_pydoll.utils import _encode_body, _get_page_content, _maybe_await
 
-__all__ = ["ScrapyPydollDownloadHandler"]
+__all__ = ['ScrapyPydollDownloadHandler']
 
 
-PydollHandler = TypeVar("PydollHandler", bound="ScrapyPydollDownloadHandler")
+PydollHandler = TypeVar('PydollHandler', bound='ScrapyPydollDownloadHandler')
 
 
-logger = logging.getLogger("scrapy-pydoll")
+logger = logging.getLogger('scrapy-pydoll')
 
 
-DEFAULT_CONTEXT_NAME = "default"
-
+DEFAULT_CONTEXT_NAME = 'default'
 
 
 @dataclass
@@ -63,12 +63,12 @@ class PydollTabWrapper:
 
     async def navigate(
         self,
-        url: str,
+        request: Request,
         timeout: int = 15,
         page_load_config: Optional[PageLoadConfig] = None,
     ):
         """Navigate to URL and cache page state.
-        
+
         Args:
             url: URL to navigate to
             timeout: Navigation timeout in seconds
@@ -76,10 +76,10 @@ class PydollTabWrapper:
         """
         timeout_seconds = timeout
 
-        logger.info(f"[PydollTabWrapper] Starting navigation to: {url}")
-        logger.info(f"[PydollTabWrapper] Timeout: {timeout}ms ({timeout_seconds}s)")
+        logger.info(f'[PydollTabWrapper] Starting navigation to: {request.url}')
+        logger.info(f'[PydollTabWrapper] Timeout: {timeout}ms ({timeout_seconds}s)')
         if page_load_config:
-            logger.info(f"[PydollTabWrapper] Page load strategy: {page_load_config.strategy.value}")
+            logger.info(f'[PydollTabWrapper] Page load strategy: {page_load_config.strategy.value}')
 
         try:
             if not self.tab.network_events_enabled:
@@ -88,31 +88,42 @@ class PydollTabWrapper:
             async def capture_response(event):
                 if event.get('method') == 'Network.responseReceived':
                     response = event.get('params', {}).get('response', {})
-                    logger.debug(f"[PydollTabWrapper] Network response: {response.get('url')}")
-                    if response.get('url') == url:
+                    logger.debug(f'[PydollTabWrapper] Network response: {response.get("url")}')
+                    if response.get('url') == request.url:
                         self._cached_status = response.get('status', 200)
                         self._cached_headers = response.get('headers', {})
-                        logger.info(f"[PydollTabWrapper] Captured status: {self._cached_status}")
+                        logger.info(f'[PydollTabWrapper] Captured status: {self._cached_status}')
 
             await self.tab.on('Network.responseReceived', capture_response)
 
-            logger.info(f"[PydollTabWrapper] Calling tab.go_to({url})")
-            await self.tab.go_to(url, timeout=int(timeout_seconds))
-            
+            logger.info(f'[PydollTabWrapper] Calling tab.go_to({request.url})')
+            await self.tab.set_cookies(request.meta.get('pydoll_cookies'))
+            await self.setup_header_interception(request)
+            await self.tab.go_to(request.url, timeout=int(timeout_seconds))
             # Apply page load strategy
             if page_load_config:
                 await self._apply_page_load_strategy(page_load_config)
-            
-            logger.info("[PydollTabWrapper] tab.go_to() completed successfully")
 
+            logger.info('[PydollTabWrapper] tab.go_to() completed successfully')
             # Update cache
             await self.update_cache()
-            logger.info(f"[PydollTabWrapper] Navigation complete. Final URL: {self._cached_url}")
-        except Exception as ex:
+            logger.info(f'[PydollTabWrapper] Navigation complete. Final URL: {self._cached_url}')
+        except Exception as exc:
             logger.error(
-                f"[PydollTabWrapper] Navigation failed: {type(ex).__name__}: {ex}", exc_info=True
+                f'[PydollTabWrapper] Navigation failed: {type(exc).__name__}: {exc}',
+                exc_info=True,
             )
             raise
+
+    async def setup_header_interception(self, request: Request):
+        headers = request.meta.get('pydoll_headers')
+        await self.tab.enable_fetch_events()
+
+        async def modify_headers(event):
+            request_id = event['params']['requestId']
+            await self.tab.continue_request(request_id, headers=headers)
+
+        await self.tab.on(FetchEvent.REQUEST_PAUSED, modify_headers)
 
     async def click(self, selector: str):
         """Click an element by selector."""
@@ -130,29 +141,25 @@ class PydollTabWrapper:
             return element is not None
         except Exception:
             return False
-    
-    async def wait_for_sleep(self, duration: float):
+
+    @staticmethod
+    async def wait_for_sleep(duration: float):
         """Sleep for a fixed duration.
-        
+
         Args:
             duration: Time to sleep in seconds
         """
-        logger.info(f"[PydollTabWrapper] Sleeping for {duration} seconds")
+        logger.info(f'[PydollTabWrapper] Sleeping for {duration} seconds')
         await asyncio.sleep(duration)
-
-    # async def wait_for_load_state(self, state: str = "load", timeout: Optional[float] = None):
-    #     """Wait for page load state (compatibility method)."""
-    #     # Pydoll doesn't have direct load state waiting, so we'll use a simple delay
-    #     await asyncio.sleep(0.5)
 
     async def wait_for_network_idle(self, timeout=5, idle_time=1):
         """Wait for network to be idle.
-        
+
         Args:
             timeout: Maximum time to wait in seconds
             idle_time: Time of inactivity to consider network idle in seconds
         """
-        logger.info(f"[PydollTabWrapper] Waiting for network idle (timeout={timeout}s, idle_time={idle_time}s)")
+        logger.info(f'[PydollTabWrapper] Waiting for network idle (timeout={timeout}s, idle_time={idle_time}s)')
         in_flight = 0
         idle_event = asyncio.Event()
         loop = asyncio.get_event_loop()
@@ -189,37 +196,30 @@ class PydollTabWrapper:
             await self.tab.remove_callback(req)
             await self.tab.remove_callback(fin)
             await self.tab.remove_callback(fail)
-    
+
     async def _apply_page_load_strategy(self, config: PageLoadConfig):
         """Apply page load strategy after navigation.
-        
+
         Args:
             config: Page load configuration
         """
         if config.strategy == PageLoadStrategy.NETWORK_IDLE:
             if isinstance(config, NetworkIdleConfig):
-                await self.wait_for_network_idle(
-                    timeout=config.timeout,
-                    idle_time=config.idle_time
-                )
+                await self.wait_for_network_idle(timeout=config.timeout, idle_time=config.idle_time)
         elif config.strategy == PageLoadStrategy.WAIT_FOR_SELECTOR:
             if isinstance(config, WaitForSelectorConfig):
                 if not config.selector:
-                    logger.warning("[PydollTabWrapper] No selector provided for WAIT_FOR_SELECTOR strategy")
+                    logger.warning('[PydollTabWrapper] No selector provided for WAIT_FOR_SELECTOR strategy')
                     return
-                logger.info(f"[PydollTabWrapper] Waiting for selector: {config.selector}")
-                await self.wait_for_selector(
-                    selector=config.selector,
-                    timeout=config.timeout
-                )
+                logger.info(f'[PydollTabWrapper] Waiting for selector: {config.selector}')
+                await self.wait_for_selector(selector=config.selector, timeout=config.timeout)
         elif config.strategy == PageLoadStrategy.SLEEP:
             if isinstance(config, SleepConfig):
                 await self.wait_for_sleep(duration=config.duration)
         elif config.strategy == PageLoadStrategy.NONE:
-            logger.info("[PydollTabWrapper] No page load strategy applied")
+            logger.info('[PydollTabWrapper] No page load strategy applied')
         else:
-            logger.warning(f"[PydollTabWrapper] Unknown page load strategy: {config.strategy}")
-
+            logger.warning(f'[PydollTabWrapper] Unknown page load strategy: {config.strategy}')
 
     async def evaluate(self, script: str):
         """Evaluate JavaScript on the page."""
@@ -248,16 +248,16 @@ class PydollTabWrapper:
         try:
             self._cached_url = await self.tab.current_url
             self._cached_html = await self.tab.page_source
-        except Exception as ex:
-            logger.warning(f"Failed to update cache: {ex}")
+        except Exception as exc:
+            logger.warning(f'Failed to update cache: {exc}')
 
     def content(self) -> str:
         """Return cached HTML content."""
-        return self._cached_html or ""
+        return self._cached_html or ''
 
     def url(self) -> str:
         """Return cached URL."""
-        return self._cached_url or ""
+        return self._cached_url or ''
 
     def headers(self) -> dict:
         """Return cached response headers."""
@@ -286,11 +286,11 @@ class Config:
     headless: bool
 
     @classmethod
-    def from_settings(cls, settings: Settings) -> "Config":
+    def from_settings(cls, settings: Settings) -> 'Config':
         return cls(
-            launch_options=settings.getdict("PYDOLL_LAUNCH_OPTIONS") or {},
-            startup_context_kwargs=settings.getdict("PYDOLL_CONTEXTS") or {},
-            headless=settings.getbool("PYDOLL_HEADLESS", True),
+            launch_options=settings.getdict('PYDOLL_LAUNCH_OPTIONS') or {},
+            startup_context_kwargs=settings.getdict('PYDOLL_CONTEXTS') or {},
+            headless=settings.getbool('PYDOLL_HEADLESS', True),
         )
 
 
@@ -299,7 +299,7 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
 
     def __init__(self, crawler: Crawler) -> None:
         super().__init__(settings=crawler.settings, crawler=crawler)
-        verify_installed_reactor("twisted.internet.asyncioreactor.AsyncioSelectorReactor")
+        verify_installed_reactor('twisted.internet.asyncioreactor.AsyncioSelectorReactor')
         crawler.signals.connect(self._engine_started, signals.engine_started)
         self.stats = crawler.stats
         self.config = Config.from_settings(crawler.settings)
@@ -319,18 +319,19 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
 
     async def _launch(self) -> None:
         """Launch Pydoll manager and configured startup context(s)."""
-        logger.info("Starting Pydoll download handler")
+        logger.info('Starting Pydoll download handler')
 
         if self.config.startup_context_kwargs:
-            logger.info("Launching %i startup context(s)", len(self.config.startup_context_kwargs))
-            await asyncio.gather(
-                *[
-                    self._create_browser_context(name=name, context_kwargs=kwargs)
-                    for name, kwargs in self.config.startup_context_kwargs.items()
-                ]
+            logger.info(
+                'Launching %i startup context(s)',
+                len(self.config.startup_context_kwargs),
             )
-            logger.info("Startup context(s) launched")
-            self.stats.set_value("pydoll/page_count", self._get_total_page_count())
+            await asyncio.gather(*[
+                self._create_browser_context(name=name, context_kwargs=kwargs)
+                for name, kwargs in self.config.startup_context_kwargs.items()
+            ])
+            logger.info('Startup context(s) launched')
+            self.stats.set_value('pydoll/page_count', self._get_total_page_count())
 
     async def _launch_browser(self, context_name: str) -> Chrome:
         """Launch a browser instance."""
@@ -345,7 +346,7 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
                 options.add_argument(arg)
 
             browser = Chrome(options=options)
-            self.stats.inc_value("pydoll/browser_count")
+            self.stats.inc_value('pydoll/browser_count')
             logger.info("Browser launched for context '%s'", context_name)
 
             return browser
@@ -360,13 +361,13 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
         async def _create():
             browser = await self._launch_browser(name)
 
-            self.stats.inc_value("pydoll/context_count")
+            self.stats.inc_value('pydoll/context_count')
             logger.debug(
                 "Browser context started: '%s'",
                 name,
                 extra={
-                    "spider": spider,
-                    "context_name": name,
+                    'spider': spider,
+                    'context_name': name,
                 },
             )
 
@@ -384,37 +385,38 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
 
     async def _create_page(self, request: Request, spider: Spider) -> PydollTabWrapper:
         """Create a new page in a context."""
-        context_name = request.meta.setdefault("pydoll_context", DEFAULT_CONTEXT_NAME)
+        context_name = request.meta.setdefault('pydoll_context', DEFAULT_CONTEXT_NAME)
 
         async with self.context_launch_lock:
             ctx_wrapper = self.context_wrappers.get(context_name)
             if ctx_wrapper is None:
                 ctx_wrapper = await self._create_browser_context(
                     name=context_name,
+                    request=request,
                     spider=spider,
                 )
 
         await ctx_wrapper.semaphore.acquire()
 
         # Start browser and get tab
-        logger.info(f"[Context={context_name}] Starting browser/tab for request: {request.url}")
+        logger.info(f'[Context={context_name}] Starting browser/tab for request: {request.url}')
         pydoll_tab = await ctx_wrapper.browser.start()
-        logger.info(f"[Context={context_name}] Browser started, got tab: {pydoll_tab}")
+        logger.info(f'[Context={context_name}] Browser started, got tab: {pydoll_tab}')
         tab_wrapper = PydollTabWrapper(tab=pydoll_tab)
 
-        self.stats.inc_value("pydoll/page_count")
+        self.stats.inc_value('pydoll/page_count')
         total_page_count = self._get_total_page_count()
 
         logger.info(
-            "[Context=%s] New page created, total page count is %i",
+            '[Context=%s] New page created, total page count is %i',
             context_name,
             total_page_count,
             extra={
-                "spider": spider,
-                "context_name": context_name,
-                "total_page_count": total_page_count,
-                "scrapy_request_url": request.url,
-                "scrapy_request_method": request.method,
+                'spider': spider,
+                'context_name': context_name,
+                'total_page_count': total_page_count,
+                'scrapy_request_url': request.url,
+                'scrapy_request_method': request.method,
             },
         )
         self._set_max_concurrent_page_count()
@@ -428,20 +430,20 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
     def _set_max_concurrent_page_count(self):
         """Track maximum concurrent page count."""
         count = self._get_total_page_count()
-        current_max_count = self.stats.get_value("pydoll/page_count/max_concurrent")
+        current_max_count = self.stats.get_value('pydoll/page_count/max_concurrent')
         if current_max_count is None or count > current_max_count:
-            self.stats.set_value("pydoll/page_count/max_concurrent", count)
+            self.stats.set_value('pydoll/page_count/max_concurrent', count)
 
     def _set_max_concurrent_context_count(self):
         """Track maximum concurrent context count."""
-        current_max_count = self.stats.get_value("pydoll/context_count/max_concurrent")
+        current_max_count = self.stats.get_value('pydoll/context_count/max_concurrent')
         if current_max_count is None or len(self.context_wrappers) > current_max_count:
-            self.stats.set_value("pydoll/context_count/max_concurrent", len(self.context_wrappers))
+            self.stats.set_value('pydoll/context_count/max_concurrent', len(self.context_wrappers))
 
     @inlineCallbacks
     def close(self) -> Deferred:
         """Close the download handler."""
-        logger.info("Closing Pydoll download handler")
+        logger.info('Closing Pydoll download handler')
         yield super().close()
         yield deferred_from_coro(self._close())
 
@@ -451,72 +453,70 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
             with suppress(Exception):
                 await ctx.browser.stop()
         self.context_wrappers.clear()
-        logger.info("All browsers closed")
+        logger.info('All browsers closed')
 
     def download_request(self, request: Request, spider: Spider) -> Deferred:
         """Download a request using Pydoll if enabled."""
-        if request.meta.get("pydoll"):
+        if request.meta.get('pydoll'):
             return deferred_from_coro(self._download_request(request, spider))
         return super().download_request(request, spider)
 
     async def _download_request(self, request: Request, spider: Spider) -> Response:
         """Download a request using Pydoll."""
-        page = request.meta.get("pydoll_page")
+        page = request.meta.get('pydoll_page')
         if not isinstance(page, PydollTabWrapper):
             page = await self._create_page(request=request, spider=spider)
 
-        context_name = request.meta.setdefault("pydoll_context", DEFAULT_CONTEXT_NAME)
+        context_name = request.meta.setdefault('pydoll_context', DEFAULT_CONTEXT_NAME)
 
         try:
             return await self._download_request_with_page(request, page, spider)
-        except Exception as ex:
-            if not request.meta.get("pydoll_include_page"):
+        except Exception as exc:
+            if not request.meta.get('pydoll_include_page'):
                 logger.warning(
-                    "Error during request: %s exc_type=%s exc_msg=%s",
+                    'Error during request: %s exc_type=%s exc_msg=%s',
                     request,
-                    type(ex),
-                    str(ex),
+                    type(exc),
+                    str(exc),
                     extra={
-                        "spider": spider,
-                        "context_name": context_name,
-                        "scrapy_request_url": request.url,
-                        "scrapy_request_method": request.method,
-                        "exception": ex,
+                        'spider': spider,
+                        'context_name': context_name,
+                        'scrapy_request_url': request.url,
+                        'scrapy_request_method': request.method,
+                        'exception': exc,
                     },
                     exc_info=True,
                 )
                 # Close tab
                 await page.tab.close()
-                self.stats.inc_value("pydoll/page_count/closed")
+                self.stats.inc_value('pydoll/page_count/closed')
             raise
 
-    async def _download_request_with_page(
-        self, request: Request, page: PydollTabWrapper, spider: Spider
-    ) -> Response:
+    async def _download_request_with_page(self, request: Request, page: PydollTabWrapper, spider: Spider) -> Response:
         """Download a request with a given page."""
-        keep_page = request.meta.get("pydoll_keep_page", False)
-        include_page = request.meta.get("pydoll_include_page", False)
+        keep_page = request.meta.get('pydoll_keep_page', False)
+        include_page = request.meta.get('pydoll_include_page', False)
 
         # Always store page in meta for access during processing
-        request.meta["pydoll_page"] = page
+        request.meta['pydoll_page'] = page
 
         start_time = time()
 
         # Get pydoll meta
         pydoll_meta = request.meta
-        timeout = pydoll_meta.get("download_timeout", 15)
+        timeout = pydoll_meta.get('download_timeout', 15)
 
         # Get page load config
-        page_load_config = request.meta.get("pydoll_page_load_config")
+        page_load_config = request.meta.get('pydoll_page_load_config')
 
         # Navigate to URL
-        logger.debug(f"Navigating to {request.url}. timeout={timeout}")
+        logger.debug(f'Navigating to {request.url}. timeout={timeout}')
         await page.navigate(
-            request.url,
+            request,
             timeout=timeout,
             page_load_config=page_load_config,
         )
-        logger.debug(f"Navigation complete, URL: {page.url()}")
+        logger.debug(f'Navigation complete, URL: {page.url()}')
 
         # Apply page methods (actions)
         await self._apply_page_methods(page, request, spider)
@@ -526,40 +526,38 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
 
         # Get page content from cache
         body_str = page.content()
-        logger.debug(f"Got page content, length: {len(body_str)}")
+        logger.debug(f'Got page content, length: {len(body_str)}')
         if not body_str:
             # Fallback: try to get directly from tab
             body_str = await _get_page_content(
                 tab=page,
                 spider=spider,
-                context_name=request.meta.get("pydoll_context"),
+                context_name=request.meta.get('pydoll_context'),
                 scrapy_request_url=request.url,
                 scrapy_request_method=request.method,
             )
 
-        request.meta["download_latency"] = time() - start_time
+        request.meta['download_latency'] = time() - start_time
 
         # Get response details
         status = page.status_code()
         headers = Headers(page.headers())
-        headers.pop("Content-Encoding", None)
+        headers.pop('Content-Encoding', None)
         final_url = page.url()
         # Decide whether to close the page
         should_close = not (keep_page or include_page)
         if should_close:
-            logger.debug(
-                f"Closing page for {request.url} (keep_page={keep_page}, include_page={include_page})"
-            )
+            logger.debug(f'Closing page for {request.url} (keep_page={keep_page}, include_page={include_page})')
             await page.tab.close()
-            self.stats.inc_value("pydoll/page_count/closed")
+            self.stats.inc_value('pydoll/page_count/closed')
 
             # Release semaphore
-            context_name = request.meta.get("pydoll_context", DEFAULT_CONTEXT_NAME)
+            context_name = request.meta.get('pydoll_context', DEFAULT_CONTEXT_NAME)
             if context_name in self.context_wrappers:
                 self.context_wrappers[context_name].semaphore.release()
         else:
             logger.debug(
-                f"Keeping page open for {request.url} (keep_page={keep_page}, include_page={include_page})"
+                f'Keeping page open for {request.url} (keep_page={keep_page}, include_page={include_page})'  # noqa: E501
             )
 
         # Encode body
@@ -570,13 +568,13 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
 
         # Propagate page to response meta if keeping it for reuse
         if keep_page:
-            response_meta["pydoll_page"] = page
-            response_meta["pydoll_keep_page"] = True
-            response_meta["pydoll_context"] = request.meta.get("pydoll_context")
+            response_meta['pydoll_page'] = page
+            response_meta['pydoll_keep_page'] = True
+            response_meta['pydoll_context'] = request.meta.get('pydoll_context')
 
         if include_page:
-            response_meta["pydoll_page"] = page
-            response_meta["pydoll_include_page"] = True
+            response_meta['pydoll_page'] = page
+            response_meta['pydoll_include_page'] = True
 
         # Return PydollResponse (auto-propagates meta in follow())
         return PydollResponse(
@@ -585,15 +583,13 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
             headers=headers,
             body=body,
             request=request,
-            flags=["pydoll"],
+            flags=['pydoll'],
             encoding=encoding,
         )
 
-    async def _apply_page_methods(
-        self, page: PydollTabWrapper, request: Request, spider: Spider
-    ) -> None:
+    async def _apply_page_methods(self, page: PydollTabWrapper, request: Request, spider: Spider) -> None:
         """Apply page methods (actions) to the page."""
-        page_methods = request.meta.get("pydoll_page_methods") or ()
+        page_methods = request.meta.get('pydoll_page_methods') or ()
 
         # Convert dict to list if needed
         if isinstance(page_methods, dict):
@@ -603,10 +599,14 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
             await self._execute_page_method(page_method, page, request, spider)
 
     async def _execute_page_method(
-        self, page_method: PageMethod, page: PydollTabWrapper, request: Request, spider: Spider
+        self,
+        page_method: PageMethod,
+        page: PydollTabWrapper,
+        request: Request,
+        spider: Spider,
     ) -> None:
         """Execute a single page method."""
-        context_name = request.meta.get("pydoll_context")
+        context_name = request.meta.get('pydoll_context')
 
         # Obter o método
         method = self._get_page_method(page_method, page)
@@ -617,40 +617,38 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
         try:
             page_method.result = await _maybe_await(method(*page_method.args, **page_method.kwargs))
             await asyncio.sleep(0.2)  # Pequeno delay após cada ação
-        except Exception as ex:
+        except Exception as exc:
             logger.error(
-                "Error executing %r: %s",
+                'Error executing %r: %s',
                 page_method,
-                ex,
+                exc,
                 extra=self._get_log_context(spider, context_name, request),
                 exc_info=True,
             )
 
-    def _get_page_method(
-        self, page_method: PageMethod, page: PydollTabWrapper
-    ) -> Optional[Callable]:
+    @staticmethod
+    def _get_page_method(page_method: PageMethod, page: PydollTabWrapper) -> Optional[Callable]:
         """Get the method from PageMethod, handling both callable and string methods."""
         try:
             if callable(page_method.method):
                 return partial(page_method.method, page)
             return getattr(page, page_method.method)
-        except AttributeError as ex:
+        except AttributeError as exc:
             logger.warning(
                 "Ignoring %r: could not find method '%s'",
                 page_method,
                 page_method.method,
-                extra={"exception": ex},
+                extra={'exception': exc},
                 exc_info=True,
             )
             return None
 
-    def _get_log_context(
-        self, spider: Spider, context_name: Optional[str], request: Request
-    ) -> dict:
+    @staticmethod
+    def _get_log_context(spider: Spider, context_name: Optional[str], request: Request) -> dict:
         """Build a consistent logging context."""
         return {
-            "spider": spider,
-            "context_name": context_name,
-            "scrapy_request_url": request.url,
-            "scrapy_request_method": request.method,
+            'spider': spider,
+            'context_name': context_name,
+            'scrapy_request_url': request.url,
+            'scrapy_request_method': request.method,
         }

@@ -45,7 +45,7 @@ yield PydollRequest(url, actions=[...], timeout=15000)
 - [x] Deterministic rendered `HtmlResponse` compatible with `.css()` / `.xpath()`  
 - [x] Wait strategies: `networkidle`, `selector`, `sleep(ms)`  
 - [x] Small action set: `click`, `type`, `scroll`  
-- [ ] Per-request headers/cookies merged with Pydoll context  
+- [x] Per-request headers/cookies merged with Pydoll context  
 - [ ] Session reuse by `cookiejar`; graceful shutdown on `spider_closed`  
 - [ ] Timeouts, retries surfaced as `IgnoreRequest` or similar  
 
@@ -140,6 +140,31 @@ yield PydollRequest(
     "https://example.com",
     callback=self.parse,
     # No page_load_config = no wait
+)
+```
+
+## Custom Headers and Cookies
+
+You can pass custom headers and cookies to be used in the Pydoll request. These are merged with the browser context.
+
+```python
+from scrapy_pydoll import PydollRequest
+
+cookies = [
+    (CookieParam(name="session_id", value="a1b2c3d4e5f6g7h8", url="https://books.toscrape.com/")),
+    (CookieParam(name="user_preference", value="dark_mode", url="https://books.toscrape.com/")),
+]
+
+headers = [
+    HeaderEntry(name="User-Agent", value="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Safari/537.36"),
+    HeaderEntry(name="Accept-Language", value="en-US,en;q=0.9"),
+]
+
+yield PydollRequest(
+    "https://example.com/api/data",
+    cookies=cookies,
+    headers=headers,
+    callback=self.parse
 )
 ```
 

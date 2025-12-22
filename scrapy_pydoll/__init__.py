@@ -1,21 +1,21 @@
-from .requests import PydollRequest
 from .page import PageMethod
 from .page_load import (
-    PageLoadStrategy,
-    PageLoadConfig,
     NetworkIdleConfig,
-    WaitForSelectorConfig,
+    PageLoadConfig,
+    PageLoadStrategy,
     SleepConfig,
+    WaitForSelectorConfig,
 )
+from .requests import PydollRequest
 
-__version__ = "0.0.1"
+__version__ = '0.0.1'
 
 __all__ = [
-    "PydollRequest",
-    "PageMethod",
-    "PageLoadStrategy",
-    "PageLoadConfig",
-    "NetworkIdleConfig",
-    "WaitForSelectorConfig",
-    "SleepConfig",
+    'PydollRequest',
+    'PageMethod',
+    'PageLoadStrategy',
+    'PageLoadConfig',
+    'NetworkIdleConfig',
+    'WaitForSelectorConfig',
+    'SleepConfig',
 ]

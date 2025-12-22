@@ -15,3 +15,31 @@ pydoll-python = "^2.12.4"
 [build-system]
 requires = ["poetry-core"]
 build-backend = "poetry.core.masonry.api"
+
+[tool.ruff]
+line-length = 120
+target-version = "py310"
+
+
+[tool.ruff.lint]
+preview = true
+select = ['I', 'F', 'E', 'W', 'PL', 'PT']
+ignore = ['PLR0913', 'PLR0917', 'PLR0904', 'E701']
+exclude = ['tests', 'tests/*', 'examples/*']
+
+[tool.ruff.format]
+preview = true
+quote-style = 'single'
+docstring-code-format = true
+docstring-code-line-length = 79
+exclude = ['tests', 'tests/*', 'examples/*']
+
+[dependency-groups] 
+dev = [
+    "ruff (>=0.14.10,<0.15.0)",
+    "taskipy (>=1.14.1,<2.0.0)"
+]
+
+[tool.taskipy.tasks]
+lint = 'ruff check .; ruff check . --diff'
+format = 'ruff check . --fix; ruff format .'

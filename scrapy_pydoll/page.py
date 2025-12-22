@@ -1,7 +1,6 @@
 from typing import Any, Callable, Union
 
-
-__all__ = ["PageMethod"]
+__all__ = ['PageMethod']
 
 
 class PageMethod:
