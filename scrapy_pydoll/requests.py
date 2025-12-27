@@ -58,8 +58,8 @@ class PydollRequest(scrapy.Request):
         download_timeout: Optional[int] = 15,
         keep_page: bool = False,
         page_load_config: Optional[PageLoadConfig] = None,
-        headers: Optional[list[HeaderEntry]] = None,
-        cookies: Optional[List[CookieParam]] = None,
+        headers: Optional[list[HeaderEntry]] = [],
+        cookies: Optional[List[CookieParam]] = [],
         **kwargs,
     ):
         if page_methods is None:

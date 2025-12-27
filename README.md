@@ -46,8 +46,9 @@ yield PydollRequest(url, actions=[...], timeout=15000)
 - [x] Wait strategies: `networkidle`, `selector`, `sleep(ms)`  
 - [x] Small action set: `click`, `type`, `scroll`  
 - [x] Per-request headers/cookies merged with Pydoll context  
-- [ ] Session reuse by `cookiejar`; graceful shutdown on `spider_closed`  
+- [x] Session reuse by `cookiejar`; graceful shutdown on `spider_closed`  
 - [ ] Timeouts, retries surfaced as `IgnoreRequest` or similar  
+- [ ] Proxy support
 
 **Follow-ups**  
 - [ ] Optionally attach Markdown (`return_markdown=True`) once exporter exists  
@@ -166,7 +167,172 @@ yield PydollRequest(
     headers=headers,
     callback=self.parse
 )
+    callback=self.parse
+)
 ```
+
+## Cookie Management with CookiesMiddleware
+
+Scrapy-pydoll **fully integrates** with Scrapy's built-in `CookiesMiddleware`, providing automatic cookie persistence across requests. This means you can maintain sessions just like you would with regular Scrapy requests.
+
+### How It Works
+
+The integration works through a seamless two-way cookie flow:
+
+#### 1. **Setting Cookies** (Request → Browser)
+When you make a request with a cookiejar:
+- Scrapy's `CookiesMiddleware` adds a `Cookie` header to your request with all stored cookies for that jar
+- Pydoll handler automatically detects this header and converts it to browser cookies
+- These cookies are injected into the browser **before** navigating to the page
+
+#### 2. **Storing Cookies** (Browser → Scrapy)
+After the page loads:
+- Pydoll handler extracts **all cookies** from the browser context
+- These cookies are added as `Set-Cookie` headers in the response
+- Scrapy's `CookiesMiddleware` sees these headers and stores them in the appropriate cookiejar
+- Future requests with the same cookiejar will automatically include these cookies
+
+### Configuration
+
+Make sure cookies are enabled in your spider settings:
+
+```python
+custom_settings = {
+    "COOKIES_ENABLED": True,  # Enable CookiesMiddleware (enabled by default)
+    "COOKIES_DEBUG": True,    # Optional: Enable cookie debugging logs
+}
+```
+
+### Basic Example
+
+```python
+from scrapy_pydoll import PydollRequest
+from pydoll.protocol.network.types import CookieParam
+
+class CookieSpider(scrapy.Spider):
+    name = "cookie_spider"
+    
+    custom_settings = {
+        "COOKIES_ENABLED": True,
+        "COOKIES_DEBUG": True,
+    }
+
+    def start_requests(self):
+        # Optional: Set initial cookies
+        initial_cookies = [
+            CookieParam(
+                name="session_id", 
+                value="abc123", 
+                url="https://example.com/"
+            ),
+        ]
+        
+        # First request with named cookiejar
+        yield PydollRequest(
+            "https://example.com/page1",
+            cookies=initial_cookies,
+            meta={"cookiejar": "my_session"},  # Name your cookiejar
+            callback=self.parse_page1
+        )
+    
+    def parse_page1(self, response):
+        # Cookies from the browser response are now stored in "my_session" jar
+        
+        # Second request using the SAME cookiejar
+        # CookiesMiddleware will automatically add all stored cookies!
+        yield PydollRequest(
+            "https://example.com/page2",
+            meta={"cookiejar": "my_session"},  # No need to specify cookies again!
+            callback=self.parse_page2
+        )
+    
+    def parse_page2(self, response):
+        # This request automatically received all cookies from the previous request
+        # The session is maintained across requests!
+        pass
+```
+
+### Multiple Sessions
+
+You can manage multiple independent sessions using different cookiejar names:
+
+```python
+def start_requests(self):
+    # User A session
+    yield PydollRequest(
+        "https://example.com/login",
+        meta={"cookiejar": "user_a"},
+        callback=self.parse_user_a
+    )
+    
+    # User B session (completely separate cookies)
+    yield PydollRequest(
+        "https://example.com/login",
+        meta={"cookiejar": "user_b"},
+        callback=self.parse_user_b
+    )
+
+def parse_user_a(self, response):
+    # Future requests with cookiejar "user_a" will have user A's session
+    yield PydollRequest(
+        "https://example.com/profile",
+        meta={"cookiejar": "user_a"},
+        callback=self.parse_profile
+    )
+```
+
+### Login Session Example
+
+Here's a complete example of maintaining a login session:
+
+```python
+class LoginSpider(scrapy.Spider):
+    name = "login_spider"
+    
+    custom_settings = {
+        "COOKIES_ENABLED": True,
+    }
+
+    def start_requests(self):
+        # 1. First request: Login page
+        yield PydollRequest(
+            "https://example.com/login",
+            page_load_config=WaitForSelectorConfig(selector="#login-form"),
+            meta={"cookiejar": "session1"},
+            callback=self.after_login
+        )
+
+    def after_login(self, response):
+        # 2. At this point, any cookies set during login (e.g., session tokens)
+        #    are automatically stored in Scrapy's "session1" cookiejar
+        
+        # 3. Make authenticated requests using the same cookiejar
+        #    The session cookies will be automatically included!
+        yield PydollRequest(
+            "https://example.com/profile",
+            meta={"cookiejar": "session1"},
+            callback=self.parse_profile
+        )
+        
+        yield PydollRequest(
+            "https://example.com/dashboard",
+            meta={"cookiejar": "session1"},
+            callback=self.parse_dashboard
+        )
+    
+    def parse_profile(self, response):
+        # This request has the login session cookies
+        username = response.css('.username::text').get()
+        yield {"username": username}
+```
+
+### Important Notes
+
+- **Automatic Cookie Merging**: If you specify both `cookies=` parameter AND use a cookiejar, they will be merged. The browser will receive cookies from both sources.
+- **Cookie Scope**: Cookies are scoped by domain/path as per standard HTTP cookie rules. The browser respects these rules.
+- **Session Persistence**: Cookies persist only for the duration of the spider run (in-memory). For persistent storage across runs, consider using the `scrapy-cookies-middleware` extension.
+- **Debugging**: Enable `COOKIES_DEBUG=True` to see detailed logs of cookie operations in Scrapy's output.
+
 
 ## Complete Example
 

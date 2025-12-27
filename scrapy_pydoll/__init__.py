@@ -1,3 +1,4 @@
+from .handler import ScrapyPydollDownloadHandler
 from .page import PageMethod
 from .page_load import (
     NetworkIdleConfig,
@@ -18,4 +19,5 @@ __all__ = [
     'NetworkIdleConfig',
     'WaitForSelectorConfig',
     'SleepConfig',
+    'ScrapyPydollDownloadHandler',
 ]

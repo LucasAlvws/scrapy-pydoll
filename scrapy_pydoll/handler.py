@@ -11,6 +11,7 @@ from pydoll.browser.options import ChromiumOptions
 from pydoll.browser.tab import Tab
 from pydoll.protocol.fetch.events import FetchEvent
 from pydoll.protocol.network.events import NetworkEvent
+from pydoll.protocol.network.types import CookieParam
 from scrapy import Spider, signals
 from scrapy.core.downloader.handlers.http11 import HTTP11DownloadHandler
 from scrapy.crawler import Crawler
@@ -76,10 +77,10 @@ class PydollTabWrapper:
         """
         timeout_seconds = timeout
 
-        logger.info(f'[PydollTabWrapper] Starting navigation to: {request.url}')
-        logger.info(f'[PydollTabWrapper] Timeout: {timeout}ms ({timeout_seconds}s)')
+        logger.info(f'Starting navigation to: {request.url}')
+        logger.info(f'Timeout: {timeout}ms ({timeout_seconds}s)')
         if page_load_config:
-            logger.info(f'[PydollTabWrapper] Page load strategy: {page_load_config.strategy.value}')
+            logger.info(f'Page load strategy: {page_load_config.strategy.value}')
 
         try:
             if not self.tab.network_events_enabled:
@@ -88,29 +89,34 @@ class PydollTabWrapper:
             async def capture_response(event):
                 if event.get('method') == 'Network.responseReceived':
                     response = event.get('params', {}).get('response', {})
-                    logger.debug(f'[PydollTabWrapper] Network response: {response.get("url")}')
+                    logger.debug(f'Network response: {response.get("url")}')
                     if response.get('url') == request.url:
                         self._cached_status = response.get('status', 200)
                         self._cached_headers = response.get('headers', {})
-                        logger.info(f'[PydollTabWrapper] Captured status: {self._cached_status}')
+                        logger.info(f'Captured status: {self._cached_status}')
 
             await self.tab.on('Network.responseReceived', capture_response)
 
-            logger.info(f'[PydollTabWrapper] Calling tab.go_to({request.url})')
-            await self.tab.set_cookies(request.meta.get('pydoll_cookies'))
+            logger.info(f'Calling tab.go_to({request.url})')
+            cookies_to_set = request.meta.get('pydoll_cookies') or []
+            if cookies_to_set:
+                logger.info(f'Setting {len(cookies_to_set)} cookies before navigation')
+                for cookie in cookies_to_set:
+                    logger.debug(f'Setting cookie: {cookie["name"]}={cookie["value"][:20]}...')
+            await self.tab.set_cookies(cookies_to_set)
             await self.setup_header_interception(request)
             await self.tab.go_to(request.url, timeout=int(timeout_seconds))
             # Apply page load strategy
             if page_load_config:
                 await self._apply_page_load_strategy(page_load_config)
 
-            logger.info('[PydollTabWrapper] tab.go_to() completed successfully')
+            logger.info('tab.go_to() completed successfully')
             # Update cache
             await self.update_cache()
-            logger.info(f'[PydollTabWrapper] Navigation complete. Final URL: {self._cached_url}')
+            logger.info(f'Navigation complete. Final URL: {self._cached_url}')
         except Exception as exc:
             logger.error(
-                f'[PydollTabWrapper] Navigation failed: {type(exc).__name__}: {exc}',
+                f'Navigation failed: {type(exc).__name__}: {exc}',
                 exc_info=True,
             )
             raise
@@ -149,7 +155,7 @@ class PydollTabWrapper:
         Args:
             duration: Time to sleep in seconds
         """
-        logger.info(f'[PydollTabWrapper] Sleeping for {duration} seconds')
+        logger.info(f'Sleeping for {duration} seconds')
         await asyncio.sleep(duration)
 
     async def wait_for_network_idle(self, timeout=5, idle_time=1):
@@ -159,7 +165,7 @@ class PydollTabWrapper:
             timeout: Maximum time to wait in seconds
             idle_time: Time of inactivity to consider network idle in seconds
         """
-        logger.info(f'[PydollTabWrapper] Waiting for network idle (timeout={timeout}s, idle_time={idle_time}s)')
+        logger.info(f'Waiting for network idle (timeout={timeout}s, idle_time={idle_time}s)')
         in_flight = 0
         idle_event = asyncio.Event()
         loop = asyncio.get_event_loop()
@@ -209,17 +215,17 @@ class PydollTabWrapper:
         elif config.strategy == PageLoadStrategy.WAIT_FOR_SELECTOR:
             if isinstance(config, WaitForSelectorConfig):
                 if not config.selector:
-                    logger.warning('[PydollTabWrapper] No selector provided for WAIT_FOR_SELECTOR strategy')
+                    logger.warning('No selector provided for WAIT_FOR_SELECTOR strategy')
                     return
-                logger.info(f'[PydollTabWrapper] Waiting for selector: {config.selector}')
+                logger.info(f'Waiting for selector: {config.selector}')
                 await self.wait_for_selector(selector=config.selector, timeout=config.timeout)
         elif config.strategy == PageLoadStrategy.SLEEP:
             if isinstance(config, SleepConfig):
                 await self.wait_for_sleep(duration=config.duration)
         elif config.strategy == PageLoadStrategy.NONE:
-            logger.info('[PydollTabWrapper] No page load strategy applied')
+            logger.info('No page load strategy applied')
         else:
-            logger.warning(f'[PydollTabWrapper] Unknown page load strategy: {config.strategy}')
+            logger.warning(f'Unknown page load strategy: {config.strategy}')
 
     async def evaluate(self, script: str):
         """Evaluate JavaScript on the page."""
@@ -301,6 +307,7 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
         super().__init__(settings=crawler.settings, crawler=crawler)
         verify_installed_reactor('twisted.internet.asyncioreactor.AsyncioSelectorReactor')
         crawler.signals.connect(self._engine_started, signals.engine_started)
+        crawler.signals.connect(self._spider_closed, signals.spider_closed)
         self.stats = crawler.stats
         self.config = Config.from_settings(crawler.settings)
 
@@ -316,6 +323,10 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
     def _engine_started(self) -> Deferred:
         """Launch the browser. Use the engine_started signal as it supports returning deferreds."""
         return deferred_from_coro(self._launch())
+
+    async def _spider_closed(self, spider: Spider) -> None:
+        """Close the browser when the spider closes."""
+        await self._close()
 
     async def _launch(self) -> None:
         """Launch Pydoll manager and configured startup context(s)."""
@@ -392,7 +403,6 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
             if ctx_wrapper is None:
                 ctx_wrapper = await self._create_browser_context(
                     name=context_name,
-                    request=request,
                     spider=spider,
                 )
 
@@ -509,6 +519,9 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
         # Get page load config
         page_load_config = request.meta.get('pydoll_page_load_config')
 
+        # Prepare cookies from Scrapy request
+        self._prepare_cookies(request)
+
         # Navigate to URL
         logger.debug(f'Navigating to {request.url}. timeout={timeout}')
         await page.navigate(
@@ -543,6 +556,10 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
         status = page.status_code()
         headers = Headers(page.headers())
         headers.pop('Content-Encoding', None)
+
+        # Extract cookies from browser and add to response headers
+        await self._extract_cookies(page, headers)
+
         final_url = page.url()
         # Decide whether to close the page
         should_close = not (keep_page or include_page)
@@ -625,6 +642,12 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
                 extra=self._get_log_context(spider, context_name, request),
                 exc_info=True,
             )
+        return {
+            'spider': spider,
+            'context_name': context_name,
+            'scrapy_request_url': request.url,
+            'scrapy_request_method': request.method,
+        }
 
     @staticmethod
     def _get_page_method(page_method: PageMethod, page: PydollTabWrapper) -> Optional[Callable]:
@@ -644,11 +667,85 @@ class ScrapyPydollDownloadHandler(HTTP11DownloadHandler):
             return None
 
     @staticmethod
-    def _get_log_context(spider: Spider, context_name: Optional[str], request: Request) -> dict:
-        """Build a consistent logging context."""
-        return {
-            'spider': spider,
-            'context_name': context_name,
-            'scrapy_request_url': request.url,
-            'scrapy_request_method': request.method,
-        }
+    def _prepare_cookies(request: Request) -> None:
+        """Prepare cookies from Scrapy request headers to Pydoll."""
+        cookies = request.meta.get('pydoll_cookies', [])
+        initial_cookie_count = len(cookies)
+
+        # Parse Cookie header from Scrapy's cookiejar
+        cookie_header = request.headers.get('Cookie')
+        if cookie_header:
+            try:
+                cookie_str = cookie_header.decode('utf-8')
+                logger.info(f'Found Cookie header from Scrapy: {cookie_str[:100]}...')
+                for cookie in cookie_str.split(';'):
+                    if '=' in cookie:
+                        name, value = cookie.strip().split('=', 1)
+                        cookies.append(
+                            CookieParam(
+                                name=name,
+                                value=value,
+                                url=request.url,
+                            )
+                        )
+                        logger.debug(f'Added cookie from Scrapy jar: {name}={value[:20]}...')
+            except Exception as exc:
+                logger.warning(
+                    'Failed to parse Cookie header: %s',
+                    exc,
+                    exc_info=True,
+                )
+        else:
+            logger.info('No Cookie header from Scrapy cookiejar')
+
+        if cookies:
+            logger.info(
+                f'Initial cookies: {initial_cookie_count}, cookies from jar: {len(cookies) - initial_cookie_count}'
+            )
+            request.meta['pydoll_cookies'] = cookies
+        else:
+            logger.info('No cookies to set')
+
+    @staticmethod
+    async def _extract_cookies(page: PydollTabWrapper, headers: Headers) -> None:
+        """Extract cookies from Pydoll page and add to response headers."""
+        try:
+            cookies = await page.tab.get_cookies()
+            logger.info(f'Extracted {len(cookies)} cookies from browser')
+            set_cookie_list = []
+
+            for cookie in cookies:
+                # Format as Set-Cookie header value
+                # Basic format: key=value
+                cookie_str = f'{cookie["name"]}={cookie["value"]}'
+
+                # Append attributes
+                if 'domain' in cookie:
+                    cookie_str += f'; Domain={cookie["domain"]}'
+                if 'path' in cookie:
+                    cookie_str += f'; Path={cookie["path"]}'
+                if 'expires' in cookie:
+                    pass
+                if cookie.get('secure'):
+                    cookie_str += '; Secure'
+                if cookie.get('httpOnly'):
+                    cookie_str += '; HttpOnly'
+                if cookie.get('sameSite'):
+                    # CDP uses CamelCase (Strict), Set-Cookie uses Strict/Lax/None
+                    cookie_str += f'; SameSite={cookie["sameSite"]}'
+
+                logger.debug(f'Cookie: {cookie["name"]}={cookie["value"][:20]}')
+                set_cookie_list.append(cookie_str.encode('utf-8'))
+
+            if set_cookie_list:
+                logger.info(f'Adding {len(set_cookie_list)} Set-Cookie headers to response')
+                headers[b'Set-Cookie'] = set_cookie_list
+            else:
+                logger.info('No cookies to add to response headers')
+
+        except Exception as exc:
+            logger.warning(
+                'Failed to extract cookies: %s',
+                exc,
+                exc_info=True,
+            )
